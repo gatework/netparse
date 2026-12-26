@@ -2,6 +2,7 @@
 package comware
 
 import (
+	"context"
 	"regexp"
 	"strconv"
 	"strings"
@@ -71,13 +72,22 @@ var prompt = regexp.MustCompile(`^[<\[][^<>\[\]]+[>\]]$`)
 // DecodeWLAN parses one display current-configuration output or its exported
 // body. The caller must check transport success separately. Values reference
 // the original immutable content.
-func DecodeWLAN(c *parse.Content) WLAN {
+// Cancellation discards all partially parsed facts. The input is already
+// bounded by the limits passed to parse.New.
+func DecodeWLAN(ctx context.Context, c *parse.Content) (WLAN, error) {
+	if err := ctx.Err(); err != nil {
+		return WLAN{}, err
+	}
 	var w WLAN
 	var started, separator, statement, returned bool
-	valid := utf8.ValidString(c.Text())
+	valid := true
 	var block section
 	names := map[string]bool{}
 	for l := range c.All() {
+		if err := ctx.Err(); err != nil {
+			return WLAN{}, err
+		}
+		valid = valid && utf8.ValidString(l.Text)
 		t := strings.TrimSpace(l.Text)
 		if t == "" {
 			continue
@@ -115,8 +125,11 @@ func DecodeWLAN(c *parse.Content) WLAN {
 			w.IssueLine = l.Number
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return WLAN{}, err
+	}
 	w.Complete = valid && separator && statement && returned && w.IssueLine == 0
-	return w
+	return w, nil
 }
 
 type radioKey struct {
@@ -300,7 +313,9 @@ func (t *Template) read(l string, line int) bool {
 		t.BTM = true
 	case l == "undo bss transition-management enable":
 		t.BTM = false
-	case l == "vlan" || l == "ssid" || l == "dot1x domain" || l == "mac-authentication domain" || l == "client-security authentication-mode":
+	case l == "vlan", l == "ssid", l == "dot1x domain", l == "mac-authentication domain",
+		l == "client-security authentication-mode", l == "portal domain", l == "portal apply web-server",
+		l == "akm mode", l == "cipher-suite", l == "security-ie":
 		return false
 	}
 	return true

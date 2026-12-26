@@ -112,3 +112,19 @@ func TestProjectionMAC(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectionAccessPointIdentity(t *testing.T) {
+	t.Parallel()
+	for _, mac := range []string{"bad", "01:00:00:00:00:01", "00:00:00:00:00:00", "0200-0000-0001"} {
+		p, proof := station()
+		p.Snapshot.APs = []observation.AccessPoint{{Evidence: p.Snapshot.Evidence[1], Name: "test", MAC: mac, IP: netip.MustParseAddr("192.0.2.9")}}
+		if p.Validate(netip.MustParseAddr("192.0.2.1"), proof) == nil {
+			t.Errorf("invalid AP MAC %q accepted", mac)
+		}
+		p.Snapshot.APs[0].MAC = ""
+		p.Snapshot.Bindings[0].BSSID = mac
+		if p.Validate(netip.MustParseAddr("192.0.2.1"), proof) == nil {
+			t.Errorf("invalid BSSID %q accepted", mac)
+		}
+	}
+}
