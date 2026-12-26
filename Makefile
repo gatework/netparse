@@ -10,3 +10,4 @@ modverify:
 fuzz:
 	$(GO) test -run '^$$' -fuzz '^FuzzWLAN$$' -fuzztime $(FUZZTIME) ./comware
 	$(GO) test -run '^$$' -fuzz '^FuzzPortChannels$$' -fuzztime $(FUZZTIME) ./nxos
+	$(GO) test -run '^$$' -fuzz '^FuzzDecode$$' -fuzztime $(FUZZTIME) ./observation

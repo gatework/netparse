@@ -2,6 +2,8 @@
 package nxos
 
 import (
+	"context"
+	"fmt"
 	"iter"
 	"regexp"
 	"strconv"
@@ -31,15 +33,42 @@ type parser struct {
 
 // DecodePortChannels consumes the complete command body, including wrapped
 // rows. An empty member column awaits a continuation; only "--" means empty.
-func DecodePortChannels(lines iter.Seq[parse.Line]) Summary {
+// Limits include line terminators. Errors discard all facts; syntax issues
+// keep the independently verified rows and make the summary partial.
+func DecodePortChannels(ctx context.Context, lines iter.Seq[parse.Line], limits parse.Limits) (Summary, error) {
+	if err := ctx.Err(); err != nil {
+		return Summary{}, err
+	}
+	limits, err := limits.Normalize()
+	if err != nil {
+		return Summary{}, fmt.Errorf("nxos: %w", err)
+	}
+	if lines == nil {
+		return Summary{}, nil
+	}
+	bytes, count := 0, 0
 	p := parser{groups: map[int]bool{}, members: map[string]bool{}}
 	for line := range lines {
-		if !p.read(line) {
+		if err := ctx.Err(); err != nil {
+			return Summary{}, err
+		}
+		count++
+		if count > limits.MaxLines {
+			return Summary{}, &parse.LimitError{Resource: "lines", Limit: limits.MaxLines, Observed: count}
+		}
+		bytes += max(len(line.Raw), len(line.Text))
+		if bytes > limits.MaxBytes {
+			return Summary{}, &parse.LimitError{Resource: "bytes", Limit: limits.MaxBytes, Observed: bytes}
+		}
+		if line.Number <= 0 || !p.read(line) {
 			p.IssueLines = append(p.IssueLines, line.Number)
 		}
 	}
 	p.finishRow()
-	return p.Summary
+	if err := ctx.Err(); err != nil {
+		return Summary{}, err
+	}
+	return p.Summary, nil
 }
 
 func (s *parser) finishRow() {
@@ -50,23 +79,61 @@ func (s *parser) finishRow() {
 	s.continuation = false
 }
 
+// State describes the layer and operational state reported by the switch.
+type State string
+
+// Valid native combinations. Unknown combinations are never treated as down.
+const (
+	SwitchingUp   State = "SU"
+	SwitchingDown State = "SD"
+	RoutedUp      State = "RU"
+	RoutedDown    State = "RD"
+)
+
+// Up reports an explicitly operational group.
+func (s State) Up() bool { return s == SwitchingUp || s == RoutedUp }
+
+// Protocol identifies the aggregate's negotiation mode.
+type Protocol string
+
+// Supported port-channel protocols.
+const (
+	LACP   Protocol = "LACP"
+	Static Protocol = "NONE"
+)
+
+// MemberFlag is a single verified NX-OS port state.
+type MemberFlag string
+
+// Supported native member states.
+const (
+	Bundled    MemberFlag = "P"
+	Down       MemberFlag = "D"
+	Individual MemberFlag = "I"
+	Suspended  MemberFlag = "s"
+	HotStandby MemberFlag = "H"
+)
+
 // Group describes an aggregate as named by the device.
 type Group struct {
-	Number                int
-	Name, Flags, Protocol string
-	Line                  int
-	Members               []Member
+	Number   int
+	Name     string
+	State    State
+	Protocol Protocol
+	Line     int
+	Members  []Member
 }
 
 // Member is a single physical port and its native flag.
 type Member struct {
-	Name, Flag string
-	Line       int
+	Name string
+	Flag MemberFlag
+	Line int
 }
 
 var (
-	groupLine   = regexp.MustCompile(`^(\d+)\s+(Po\d+)\(([A-Za-z]+)\)\s+\S+\s+(\S+)(?:\s+(.*))?$`)
-	memberToken = regexp.MustCompile(`^((?i:eth(?:ernet)?)([1-9][0-9]*(?:/[1-9][0-9]*){1,2}))\(([A-Za-z]+)\)$`)
+	groupLine   = regexp.MustCompile(`^(\d+)\s+(Po\d+)\(([SR][UD])\)\s+Eth\s+(LACP|NONE)(?:\s+(.*))?$`)
+	memberToken = regexp.MustCompile(`^((?i:eth(?:ernet)?)([1-9][0-9]*(?:/[1-9][0-9]*){1,2}))\(([PDIsH])\)$`)
 	legendLine  = regexp.MustCompile(`^[A-Za-z]\s+-\s+`)
 )
 
@@ -94,7 +161,7 @@ func (s *parser) read(l parse.Line) bool {
 			return false
 		}
 		s.groups[n] = true
-		s.Groups = append(s.Groups, Group{Number: n, Name: m[2], Flags: m[3], Protocol: m[4], Line: l.Number})
+		s.Groups = append(s.Groups, Group{Number: n, Name: m[2], State: State(m[3]), Protocol: Protocol(m[4]), Line: l.Number})
 		t = m[5]
 		s.continuation = t != "--"
 		if t == "" {
@@ -117,7 +184,7 @@ func (s *parser) read(l parse.Line) bool {
 		}
 		s.pending = 0
 		s.members[m[2]] = true
-		g.Members = append(g.Members, Member{Name: m[1], Flag: m[3], Line: l.Number})
+		g.Members = append(g.Members, Member{Name: m[1], Flag: MemberFlag(m[3]), Line: l.Number})
 	}
 	return valid
 }

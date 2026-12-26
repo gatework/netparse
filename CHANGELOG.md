@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+- Add request contexts and explicit errors to both vendor decoders. Apply shared input limits to NX-OS iterators and to observation decoding.
+- Reject missing WLAN directive arguments and report unverified NX-OS states as partial. Replace raw group flags with typed state, protocol and member flags.
+- Validate a complete device projection before admitting facts. Check AP, BSSID, VTEP and segment identity and reject ambiguous JSON while keeping diagnostics private.
+- Add `observation.ReceiptSteps` to associate dimension receipts with capture steps in their original order. Mark superseded answers and reject unmatched command proofs. `Projection.Positions` returns the distinct one-based positions used by a validated projection.
+
 ## [0.1.0] - 2026-12-26
 
 - Parse Comware WLAN and NX-OS port-channel data with source line numbers and explicit completeness.

@@ -3,6 +3,7 @@ package comware_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -18,7 +19,10 @@ func ExampleDecodeWLAN() {
 	if err != nil {
 		panic(err)
 	}
-	w := comware.DecodeWLAN(c)
+	w, err := comware.DecodeWLAN(context.Background(), c)
+	if err != nil {
+		panic(err)
+	}
 	fmt.Println(w.Complete, w.Templates[0].MACDomain, w.Bindings[0].Line)
 	// Output: true guests 13
 }
@@ -40,7 +44,7 @@ func TestWLAN(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w := comware.DecodeWLAN(c)
+			w := decodeWLAN(t, c)
 			if w.Complete != tc.complete || len(w.Templates) != 1 || len(w.Bindings) != 1 || w.Templates[0].EnabledLine != 8 || w.Bindings[0].Name != "corp" {
 				t.Fatal(w)
 			}
@@ -59,7 +63,7 @@ func FuzzWLAN(f *testing.F) {
 		if err != nil {
 			return
 		}
-		for _, b := range comware.DecodeWLAN(c).Bindings {
+		for _, b := range decodeWLAN(t, c).Bindings {
 			if b.Line < 1 || b.Line > c.Len() {
 				t.Fatal("invalid line")
 			}
@@ -82,7 +86,7 @@ func TestRadioViews(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := comware.DecodeWLAN(c)
+			got := decodeWLAN(t, c)
 			if got.Complete != tt.valid {
 				t.Fatal(got)
 			}
@@ -107,7 +111,7 @@ func TestAPView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := comware.DecodeWLAN(c)
+	w := decodeWLAN(t, c)
 	if !w.Complete || len(w.Bindings) != 1 || w.Bindings[0].AP != "lab" || w.Bindings[0].Radio != 2 || w.Bindings[0].Model != "AP1" {
 		t.Fatal(w)
 	}
@@ -120,7 +124,7 @@ func TestWLANRejectsInvalidBindingsAndConflictingProfiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if w := comware.DecodeWLAN(c); w.Complete || w.IssueLine != 13 || len(w.Bindings) != 0 {
+		if w := decodeWLAN(t, c); w.Complete || w.IssueLine != 13 || len(w.Bindings) != 0 {
 			t.Fatalf("accepted %q: %+v", suffix, w)
 		}
 	}
@@ -134,8 +138,48 @@ func TestWLANRejectsInvalidBindingsAndConflictingProfiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if w := comware.DecodeWLAN(c); w.Complete || w.IssueLine == 0 {
+		if w := decodeWLAN(t, c); w.Complete || w.IssueLine == 0 {
 			t.Fatalf("accepted %q", body)
 		}
+	}
+}
+
+func TestIncompletePortalDirectives(t *testing.T) {
+	t.Parallel()
+	for _, line := range []string{"portal domain", "portal apply web-server"} {
+		c, err := parse.New(t.Context(), "#\n domain default enable corp\n#\nwlan service-template guest\n portal enable method direct\n "+line+"\n service-template enable\n#\nreturn\n", parse.Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := decodeWLAN(t, c)
+		if w.Complete || w.IssueLine != 6 {
+			t.Errorf("missing argument for %s did not lower coverage at line 6", line)
+		}
+	}
+}
+
+func decodeWLAN(t *testing.T, c *parse.Content) comware.WLAN {
+	t.Helper()
+	w, err := comware.DecodeWLAN(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func TestWLANCancellationAndDefaultPortal(t *testing.T) {
+	t.Parallel()
+	c, err := parse.New(t.Context(), "#\n domain default enable corp\n#\nwlan service-template guest\n portal enable method direct\n service-template enable\n#\nreturn\n", parse.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := decodeWLAN(t, c); !w.Complete || w.DefaultDomain != "corp" || len(w.Templates) != 1 || !w.Templates[0].Portal || w.Templates[0].PortalDomain != "" {
+		t.Fatal("explicitly omitted domain must remain eligible for the default")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w, err := comware.DecodeWLAN(ctx, c)
+	if !errors.Is(err, context.Canceled) || w.Complete || len(w.Templates) > 0 {
+		t.Fatalf("cancellation: %+v %v", w, err)
 	}
 }
