@@ -60,6 +60,7 @@ func TestWLAN(t *testing.T) {
 
 func FuzzWLAN(f *testing.F) {
 	f.Add(config)
+	f.Add(bandConfig)
 	f.Fuzz(func(t *testing.T, text string) {
 		c, err := parse.New(t.Context(), text, parse.Limits{})
 		if err != nil {
