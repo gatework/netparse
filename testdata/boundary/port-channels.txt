@@ -1,0 +1,2 @@
+Group Port- Type Protocol Member Ports
+1 Po1(SD) Eth NONE --

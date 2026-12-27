@@ -3,13 +3,14 @@ package observation
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // ErrInvalidProjection conceals private fields and parser diagnostics.
@@ -40,6 +41,9 @@ func dimensions(k Kind) []evidence.Dimension {
 // one-based positions in the original capture. An absence is an explicit
 // producer judgment backed by a successfully decoded configuration.
 func NewProjection(s Snapshot, steps map[evidence.Dimension]int, absent []evidence.Dimension) Projection {
+	if steps == nil {
+		steps = map[evidence.Dimension]int{}
+	}
 	s.At = time.Time{}
 	complete := len(s.Evidence) > 0 && len(s.Evidence) == len(dimensions(s.Kind))
 	for _, e := range s.Evidence {
@@ -50,7 +54,7 @@ func NewProjection(s Snapshot, steps map[evidence.Dimension]int, absent []eviden
 			complete = complete && e.Status.Complete() && !e.At.IsZero()
 		}
 	}
-	return Projection{Snapshot: s, Schema: Schema, Complete: complete, Steps: steps, Absent: absent}
+	return Projection{Snapshot: s, Schema: Schema, Complete: complete, Steps: maps.Clone(steps), Absent: slices.Clone(absent)}
 }
 
 func (step Step) supports(e Evidence) bool {
@@ -94,7 +98,7 @@ func (p Projection) ValidateContext(ctx context.Context, host netip.Addr, steps 
 func (p Projection) coverage(host netip.Addr, steps []Step) (coverage, bool) {
 	s := p.Snapshot
 	dims := dimensions(s.Kind)
-	if !endpoint(host) || p.Schema != Schema || len(dims) == 0 || len(s.Evidence) != len(dims) ||
+	if !endpoint(host) || p.Steps == nil || p.Schema != Schema || len(dims) == 0 || len(s.Evidence) != len(dims) ||
 		s.Kind == Wireless && len(s.VTEPs)+len(s.Peers)+len(s.Segments) != 0 || s.Kind == Fabric && len(s.APs) != 0 {
 		return nil, false
 	}
@@ -180,13 +184,44 @@ func (b Binding) validFor(kind Kind) bool {
 	return b.AP == "" && b.SSID == "" && b.BSSID == "" && b.Radio == 0 && (!b.Remote.IsValid() || !b.Local && b.Port == "" && endpoint(b.Remote))
 }
 
+// A timestamp alone is insufficient when several dimensions were captured
+// together. Index the actual L2 segment that supplies each binding's scope.
+type scopeWitness struct {
+	vlan int
+	at   time.Time
+	vni  int
+	vrf  string
+}
+
 func (s Snapshot) validFacts(ctx context.Context, by coverage) bool {
+	witnesses := make(map[scopeWitness]struct{})
+	for _, seg := range s.Segments {
+		if ctx.Err() != nil {
+			return false
+		}
+		if seg.Layer != "L2" {
+			continue
+		}
+		if seg.VNI != 0 {
+			witnesses[scopeWitness{vlan: seg.VLAN, at: seg.At.UTC(), vni: seg.VNI}] = struct{}{}
+		}
+		if seg.Dimension == "configuration" && seg.VRF != "" {
+			witnesses[scopeWitness{vlan: seg.VLAN, at: seg.At.UTC(), vrf: seg.VRF}] = struct{}{}
+		}
+	}
 	for _, v := range s.Bindings {
 		if ctx.Err() != nil || !v.validFor(s.Kind) {
 			return false
 		}
-		if v.VNI != 0 && v.VNIAt.IsZero() || v.VRF != "" && v.VRFAt.IsZero() {
-			return false
+		if v.VNI != 0 {
+			if _, ok := witnesses[scopeWitness{vlan: v.VLAN, vni: v.VNI, at: v.VNIAt.UTC()}]; !ok {
+				return false
+			}
+		}
+		if v.VRF != "" {
+			if _, ok := witnesses[scopeWitness{vlan: v.VLAN, vrf: v.VRF, at: v.VRFAt.UTC()}]; !ok {
+				return false
+			}
 		}
 		if !by.includes(v.Evidence, "macs", "mac_ips", "l2routes", "clients") || !by.witness(v.VNIAt, "configuration", "nve_vnis") || !by.witness(v.VRFAt, "configuration") {
 			return false
@@ -245,7 +280,7 @@ func (v VTEP) validVTEP(ctx context.Context, by coverage) bool {
 	if (v.Domain != 0 || v.PeerOK || len(v.Members) > 0) && (v.VPCAt.IsZero() || !by["vpc"].Status.Complete()) {
 		return false
 	}
-	if len(v.Members) > 0 && (v.Domain < 1 || !v.PeerOK) {
+	if v.Domain < 0 || v.PeerOK && v.Domain == 0 || len(v.Members) > 0 && !v.PeerOK {
 		return false
 	}
 	ids, ports := map[int]bool{}, map[string]bool{}

@@ -1,0 +1,6 @@
+Group Port- Type Protocol Member Ports
+1 Po1(SU) Eth LACP Eth1/1(P)
+    Ethernet1/1(D)
+2 Po2(XU) Eth LACP Eth1/2(P)
+    Eth1/3(s)
+3 Po3(RU) Eth LACP Eth1/4(Z) Eth1/5(P)

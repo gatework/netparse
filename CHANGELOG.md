@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+- Move to netops/v2. Bound Comware WLAN and NX-OS port-channel decoding with context cancellation and explicit completeness checks.
+- Validate observation projections against command receipts and require explicit completeness on decode. See [the API migration notes](README.md).
+
 ## [0.3.0] - 2026-12-26
 
 - Set the module baseline to Go 1.27.0 and test with the latest Go 1.27 patch release.

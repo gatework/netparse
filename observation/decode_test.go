@@ -9,8 +9,8 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
 	"github.com/gatework/netparse/observation"
 )
 
@@ -49,6 +49,7 @@ func TestDecodeStrictProjection(t *testing.T) {
 		{"duplicate fact", mutate("\"mac\":", "\"mac\":\"private\",\"mac\":")},
 		{"bad address", mutate("192.0.2.1", "private_value")},
 		{"bad UTF-8", mutate("test", "test\xff")},
+		{"unpaired surrogate", mutate("test", `test\ud800`)},
 		{"trailing value", append(bytes.Clone(body), []byte(" {}")...)},
 		{"too deep", []byte("[[[[[[[{}]]]]]]]")},
 		{"empty fact", mutate("\"bindings\":[", "\"bindings\":[{},")},
@@ -171,4 +172,55 @@ func FuzzDecode(f *testing.F) {
 			t.Fatal("invalid projection")
 		}
 	})
+}
+
+func TestEncodeCoverageAndScopeWitness(t *testing.T) {
+	t.Parallel()
+	p, steps := fabricProjection()
+	host := p.Snapshot.Evidence[0].Device
+	p.Snapshot.Bindings = []observation.Binding{{Evidence: p.Snapshot.Evidence[4], MAC: "02:00:00:00:00:01", VLAN: 10, VNI: 10010, VNIAt: p.Snapshot.At}}
+	body, err := observation.Encode(t.Context(), p, host, observation.Fabric, steps, parse.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := observation.Decode(t.Context(), body, host, observation.Fabric, steps, parse.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := observation.Encode(t.Context(), p, host, observation.Fabric, steps, parse.Limits{MaxBytes: len(body) - 1}); len(b) != 0 || !errors.Is(err, parse.ErrLimit) {
+		t.Fatalf("limit: %v", err)
+	}
+	p.Snapshot.Bindings[0].VLAN = 11
+	if b, err := observation.Encode(t.Context(), p, host, observation.Fabric, steps, parse.Limits{}); len(b) != 0 || !errors.Is(err, observation.ErrInvalidProjection) {
+		t.Fatal("borrowed an unrelated VLAN at the same time")
+	}
+	p, steps = station()
+	p.Snapshot.Evidence[1].Status = evidence.StatusPartial
+	p.Complete = false
+	body, err = observation.Encode(t.Context(), p, host, observation.Wireless, steps, parse.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]byte{
+		bytes.Replace(body, []byte(`"complete":false,`), nil, 1),
+		bytes.Replace(body, []byte(`"complete":false`), []byte(`"complete":null`), 1),
+	} {
+		if _, err := observation.Decode(t.Context(), bad, host, observation.Wireless, steps, parse.Limits{}); !errors.Is(err, observation.ErrInvalidProjection) {
+			t.Fatal("accepted unspecified completeness")
+		}
+	}
+}
+
+func TestEncodeRejectsLossyStringsAndCancellation(t *testing.T) {
+	t.Parallel()
+	p, steps := station()
+	host := p.Snapshot.Evidence[0].Device
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if body, err := observation.Encode(ctx, p, host, observation.Wireless, steps, parse.Limits{}); len(body) != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled validation returned data")
+	}
+	p.Snapshot.Bindings[0].SSID = "private\xff"
+	if body, err := observation.Encode(t.Context(), p, host, observation.Wireless, steps, parse.Limits{}); len(body) != 0 || !errors.Is(err, observation.ErrInvalidProjection) {
+		t.Fatal("invalid UTF-8 was silently replaced")
+	}
 }

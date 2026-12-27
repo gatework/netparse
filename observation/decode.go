@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -11,8 +12,48 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 )
+
+// Encode validates a projection against the receipt before publishing it.
+// It enforces the same document and row limits as Decode. No bytes are
+// returned on a provenance, serialization, cancellation or limit error.
+func Encode(ctx context.Context, p Projection, host netip.Addr, kind Kind, steps []Step, limits parse.Limits) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	limits, err := limits.Normalize()
+	if err != nil {
+		return nil, fmt.Errorf("observation: %w", err)
+	}
+	if p.Snapshot.Kind != kind {
+		return nil, ErrInvalidProjection
+	}
+	s := p.Snapshot
+	rows := len(p.Absent) + len(s.Evidence) + len(s.Bindings) + len(s.VTEPs) + len(s.Peers) + len(s.Segments) + len(s.APs)
+	for _, v := range s.VTEPs {
+		rows += len(v.Members)
+	}
+	if rows > limits.MaxLines {
+		return nil, &parse.LimitError{Resource: "lines", Limit: limits.MaxLines, Observed: rows}
+	}
+	if err := p.ValidateContext(ctx, host, steps); err != nil {
+		return nil, err
+	}
+	// Keep the existing omission rules for optional counters and flags.
+	// Native v2 encoding also rejects malformed UTF-8 without replacing data.
+	body, err := jsonv2.Marshal(p, json.OmitEmptyWithLegacySemantics(true), jsonv2.Deterministic(true))
+	if err != nil {
+		return nil, ErrInvalidProjection
+	}
+	if len(body) > limits.MaxBytes {
+		return nil, &parse.LimitError{Resource: "bytes", Limit: limits.MaxBytes, Observed: len(body)}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
 
 // Decode accepts exactly one projection of the expected kind and host.
 // MaxLines bounds both physical lines and the combined number of array
@@ -33,9 +74,7 @@ func Decode(ctx context.Context, body []byte, host netip.Addr, kind Kind, steps 
 		return Projection{}, err
 	}
 	var p Projection
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&p) != nil || p.Snapshot.Kind != kind {
+	if jsonv2.Unmarshal(body, &p, jsonv2.RejectUnknownMembers(true)) != nil || p.Snapshot.Kind != kind {
 		return Projection{}, ErrInvalidProjection
 	}
 	if err := p.ValidateContext(ctx, host, steps); err != nil {
@@ -89,7 +128,7 @@ func (d *document) value(ctx context.Context, depth int) error {
 	}
 	delim, ok := token.(json.Delim)
 	if !ok {
-		if token == nil && depth >= 3 {
+		if token == nil {
 			return ErrInvalidProjection
 		}
 		return nil
@@ -134,6 +173,9 @@ func (d *document) object(ctx context.Context, depth int) error {
 		if err := d.value(ctx, depth+1); err != nil {
 			return err
 		}
+	}
+	if depth == 0 && (!seen["schema"] || !seen["steps"] || !seen["complete"] || !seen["snapshot"]) {
+		return ErrInvalidProjection
 	}
 	if depth == 3 && (!seen["device"] || !seen["dimension"] || !seen["status"]) {
 		return ErrInvalidProjection

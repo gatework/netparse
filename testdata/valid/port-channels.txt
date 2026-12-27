@@ -1,0 +1,7 @@
+Flags: D - Down P - Up
+Group Port-       Type Protocol Member Ports
+      Channel
+----------------------------------------------
+1 Po1(SU) Eth LACP
+    Eth1/1(P) Ethernet1/2(s)
+2 Po2(RD) Eth NONE --

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"testing"
 
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
 	"github.com/gatework/netparse/nxos"
 )
 
@@ -31,6 +33,8 @@ func TestPortChannels(t *testing.T) {
 		members    int
 	}{
 		{"empty", row + " --", nil, 0},
+		{"wrapped empty", row + "\n    --", nil, 0},
+		{"orphan after separator", row + " Eth1/1(P)\n-------\n   Eth1/2(P)", []int{4}, 1},
 		{"wrap", row + "\n   Eth1/1(P)", nil, 1},
 		{"truncated", row, []int{2}, 0},
 		{"unfinished previous row", row + "\n20 Po20(SU) Eth LACP --", []int{2}, 0},
@@ -133,5 +137,36 @@ func TestPortChannelBounds(t *testing.T) {
 	_, err = nxos.DecodePortChannels(ctx, func(func(parse.Line) bool) { t.Error("entered cancelled iterator") }, parse.Limits{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestSummaryCoverage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status evidence.Status
+		issues []int
+		groups int
+	}{
+		{"valid", evidence.StatusComplete, nil, 2},
+		{"boundary", evidence.StatusComplete, nil, 1},
+		{"partial", evidence.StatusPartial, []int{3}, 2},
+		{"malformed", evidence.StatusFailed, []int{1, 2}, 0},
+		{"regression", evidence.StatusPartial, []int{3, 4, 5, 6}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body, err := os.ReadFile("../testdata/" + tc.name + "/port-channels.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := nxos.DecodePortChannels(t.Context(), parse.Lines(string(body)), parse.Limits{MaxBytes: len(body)})
+			if err != nil || got.Status() != tc.status || !slices.Equal(got.IssueLines, tc.issues) || len(got.Groups) != tc.groups {
+				t.Fatalf("%v %v", got, err)
+			}
+			if tc.name == "regression" && (len(got.Groups[0].Members) != 1 || len(got.Groups[1].Members) != 1 || got.Groups[1].Members[0].Name != "Eth1/5") {
+				t.Fatal("unverified members admitted or valid member discarded")
+			}
+		})
 	}
 }
