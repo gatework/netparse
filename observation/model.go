@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // Kind identifies the observation source.

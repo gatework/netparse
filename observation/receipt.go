@@ -3,18 +3,23 @@ package observation
 import (
 	"slices"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // ReceiptSteps aligns dimensions with previously verified proofs in capture
 // order. The caller must first verify the body digests and device identity.
-// Repeated executions consume separate positions within a dimension.
+// Two dimensions can share an observation. Repeated executions within a
+// dimension consume separate positions, each backed by its own physical
+// output. A duplicate logical probe alone cannot supply a second sample.
 func ReceiptSteps(r *cache.Receipt, proofs []cache.CommandReceipt) ([]Step, bool) {
 	if r == nil {
 		return nil, false
 	}
-	positions := make(map[cache.CommandReceipt][]int, len(proofs))
+	alignment, err := cache.AlignCommands(*r, proofs)
+	if err != nil {
+		return nil, false
+	}
 	steps := make([]Step, len(proofs))
 	latest := make(map[string]int, len(proofs))
 	for i, p := range proofs {
@@ -23,36 +28,17 @@ func ReceiptSteps(r *cache.Receipt, proofs []cache.CommandReceipt) ([]Step, bool
 		}
 		latest[p.Command] = i
 		p.ObservedAt = p.ObservedAt.UTC()
-		positions[p] = append(positions[p], i)
+		if !p.Source.Available() {
+			return nil, false
+		}
 		steps[i] = Step{At: p.ObservedAt, Successful: p.Failure == "", Dimensions: make(map[evidence.Dimension]evidence.Status)}
 	}
-	for _, d := range r.Dimensions {
-		// Legacy receipts can omit the aggregate metadata. When present
-		// it must agree with the sole answer used by a usable dimension.
-		if len(d.Commands) == 1 && d.Status.Usable() {
-			c := d.Commands[0]
-			if !c.Source.Available() || (d.Source != "" && d.Source != c.Source) ||
-				(!d.ObservedAt.IsZero() && !d.ObservedAt.Equal(c.ObservedAt)) {
-				return nil, false
-			}
-		}
-		used := map[cache.CommandReceipt]int{}
-		for _, p := range d.Commands {
-			if p.Source == cache.SourceUnavailable {
+	for i, d := range r.Dimensions {
+		for _, pos := range alignment.Positions[i] {
+			if pos == 0 {
 				continue
 			}
-			p.ObservedAt = p.ObservedAt.UTC()
-			// A shared historical answer may have distinct TTLs. A combined
-			// fallback proof can witness reuse, never a fresh collection.
-			if p.Source == cache.SourceReused && len(positions[p]) == 0 {
-				p.Source = cache.SourceFallback
-			}
-			n := used[p]
-			if n >= len(positions[p]) {
-				return nil, false
-			}
-			used[p]++
-			step := &steps[positions[p][n]]
+			step := &steps[pos-1]
 			if _, dup := step.Dimensions[d.Dimension]; dup {
 				return nil, false
 			}

@@ -1,0 +1,2 @@
+Group Member Ports Type Protocol Port-channel
+1 Po1(SU) Eth LACP Eth1/1(P)

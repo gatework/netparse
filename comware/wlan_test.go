@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
 	"github.com/gatework/netparse/comware"
 )
 
@@ -181,5 +183,81 @@ func TestWLANCancellationAndDefaultPortal(t *testing.T) {
 	w, err := comware.DecodeWLAN(ctx, c)
 	if !errors.Is(err, context.Canceled) || w.Complete || len(w.Templates) > 0 {
 		t.Fatalf("cancellation: %+v %v", w, err)
+	}
+}
+
+func TestRadioEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status evidence.Status
+		line   int
+		vlans  []int
+	}{
+		{"valid", evidence.StatusComplete, 0, []int{0, 401}},
+		{"boundary", evidence.StatusComplete, 0, []int{1, 4094, 0}},
+		{"malformed", evidence.StatusPartial, 5, []int{7}},
+		{"partial", evidence.StatusPartial, 0, []int{7}},
+		{"regression", evidence.StatusPartial, 5, []int{11, 12}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body, err := os.ReadFile("../testdata/" + tc.name + "/radio.cfg")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := parse.New(t.Context(), string(body), parse.Limits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := decodeWLAN(t, c)
+			if got.Status() != tc.status || got.IssueLine != tc.line || len(got.Bindings) != len(tc.vlans) {
+				t.Fatalf("status %v line %d bindings %d", got.Status(), got.IssueLine, len(got.Bindings))
+			}
+			for i, b := range got.Bindings {
+				if b.VLAN != tc.vlans[i] || b.RadioLine >= b.Line {
+					t.Errorf("binding %d vlan %d line %d", i, b.VLAN, b.Line)
+				}
+			}
+			if tc.name == "valid" && (got.Templates[0].VLAN != 300 || got.Templates[0].SSID != "guest  portal" || got.Bindings[0].AP != "lab" || got.Bindings[1].Group != "branch") {
+				t.Fatal("template and radio scopes were combined")
+			}
+		})
+	}
+	for _, suffix := range []string{"<ac]\n", "<ac>\n<ac>\n"} {
+		c, err := parse.New(t.Context(), config+suffix, parse.Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decodeWLAN(t, c); got.Complete || got.IssueLine == 0 {
+			t.Error("accepted a mismatched or repeated prompt")
+		}
+	}
+}
+
+func TestAuthenticationTokens(t *testing.T) {
+	t.Parallel()
+	for _, sep := range []string{" ", "  ", "\t", "\t "} {
+		input := strings.Replace(config, "client-security authentication-mode mac", "ssid Staff  SSID\n client-security"+sep+"authentication-mode"+sep+"mac", 1)
+		input = strings.Replace(input, "mac-authentication domain guests", "mac-authentication"+sep+"domain"+sep+"guests", 1)
+		c, err := parse.New(t.Context(), input, parse.Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := decodeWLAN(t, c)
+		if !w.Complete || len(w.Templates) != 1 || len(w.Bindings) != 1 || w.Templates[0].ClientSecurity != "mac" || w.Templates[0].MACDomain != "guests" || w.Templates[0].SSID != "Staff  SSID" {
+			t.Errorf("invalid authentication model for separator %q", sep)
+		}
+	}
+	for _, bad := range []string{"client-security   authentication-mode", "client-security authentication-mode mac extra", "client-security authentication-mode mac\n client-security authentication-mode dot1x", "dot1x\tdomain", "mac-authentication  domain\t", "portal\tapply web-server", "portal  enable\tmethod", "client-security incorrect-mode placeholder"} {
+		input := strings.Replace(config, "client-security authentication-mode mac", bad, 1)
+		c, err := parse.New(t.Context(), input, parse.Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := decodeWLAN(t, c)
+		if w.Status() != evidence.StatusPartial || w.IssueLine != 5+strings.Count(bad, "\n") {
+			t.Errorf("invalid directive retained complete coverage, issue line %d", w.IssueLine)
+		}
 	}
 }
