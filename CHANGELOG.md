@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
+- Set the module baseline to Go 1.27.0 and test with the latest Go 1.27 patch release.
+
 ## [0.2.0] - 2026-12-26
 
 - Add request contexts and explicit errors to both vendor decoders. Apply shared input limits to NX-OS iterators and to observation decoding.

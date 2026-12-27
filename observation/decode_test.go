@@ -118,7 +118,7 @@ func fabricProjection() (observation.Projection, []observation.Step) {
 		positions[dim] = len(steps)
 	}
 	s.VTEPs = []observation.VTEP{{Evidence: s.Evidence[0], Address: netip.MustParseAddr("192.0.2.2"), Domain: 1, PeerOK: true, VPCAt: at, Members: []observation.VPCMember{{ID: 10, Port: "port-channel10"}}}}
-	s.Segments = []observation.Segment{{Evidence: s.Evidence[2], Layer: "L2", Scope: observation.Scope{VLAN: 10, VNI: 10010}, State: "Up"}}
+	s.Segments = []observation.Segment{{Evidence: s.Evidence[2], Layer: "L2", VLAN: 10, VNI: 10010, State: "Up"}}
 	return observation.NewProjection(s, positions, nil), steps
 }
 
