@@ -12,6 +12,10 @@ explicit completeness and matching command receipts.
   bindings in source order. It drops credential directives. A consumer must check
   completeness before drawing conclusions. Profile and radio source lines let
   consumers apply their own policy without re-parsing nested configuration.
+  Numbered AP and model radios remain in `Profile.Radios`. AP group views
+  `radio 2.4g`, `radio 5g` and `radio 6g` are recorded in `Profile.Bands`.
+  A binding on a band has `Band` set and `Radio == 0`. Nested `radio enable`
+  and `radio disable` stay in the current view's line references.
   A binding may include one VLAN in the range 1–4094. Duplicate AP, group,
   group membership or model-specific radio identities make the input incomplete.
   An omitted portal override is legitimate. A present directive missing

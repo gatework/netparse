@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+- Preserve numbered and band-wide Comware WLAN radio views and their template bindings across nested radio state directives.
+- Reject conflicting states, invalid model or member nesting, and misplaced service template bindings. Use named fields for Profile, Radio and Binding literals.
+
 ## [0.4.0] - 2026-12-26
 
 - Move to netops/v2. Bound Comware WLAN and NX-OS port-channel decoding with context cancellation and explicit completeness checks.

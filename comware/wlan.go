@@ -47,7 +47,8 @@ type Binding struct {
 	Name             string
 	Line             int
 	AP, Group, Model string
-	Radio            int
+	Radio            int    // zero for an AP group band view
+	Band             string // 2.4g, 5g or 6g for band-wide bindings
 	RadioLine        int
 	VLAN             int // explicit radio override, zero if omitted. Template.VLAN is independent.
 }
@@ -58,13 +59,25 @@ type Profile struct {
 	Line             int
 	APs              []string
 	Models           []string
-	Radios           []Radio
+	Radios           []Radio // only numbered radios
+	Bands            []Radio // group-wide settings, in source order
+}
+
+// BandRadio returns the named AP group view, distinct from model radio IDs.
+func (p Profile) BandRadio(band string) (Radio, bool) {
+	for _, r := range p.Bands {
+		if r.Band == band {
+			return r, true
+		}
+	}
+	return Radio{}, false
 }
 
 // Radio names one radio view. Consumers recover their own settings from the
 // original content at Lines, keeping raw directives out of exchanged values.
 type Radio struct {
-	Number int
+	Number int    // zero for an AP group band view
+	Band   string // 2.4g, 5g or 6g, mutually exclusive with Number
 	Line   int
 	Model  string
 	Lines  []int
@@ -160,8 +173,8 @@ func DecodeWLAN(ctx context.Context, c *parse.Content) (WLAN, error) {
 }
 
 type radioKey struct {
-	model  string
-	number int
+	model, band string
+	number      int
 }
 
 type section struct {
@@ -171,6 +184,7 @@ type section struct {
 	profile                *Profile
 	model                  string
 	radio                  *Radio
+	stateSet               bool
 	modelDepth, radioDepth int
 }
 
@@ -272,40 +286,24 @@ func (b *section) binding(w *WLAN, names map[string]bool, depth int, text string
 		b.model = ""
 	}
 	switch {
-	case p.Group != "" && strings.HasPrefix(text, "ap-model "):
-		b.model = strings.TrimSpace(strings.TrimPrefix(text, "ap-model "))
-		b.modelDepth = depth
-		b.radio = nil
-		p.Models = append(p.Models, b.model)
-	case p.Group != "" && strings.HasPrefix(text, "ap ") && b.model == "":
-		name := strings.TrimSpace(strings.TrimPrefix(text, "ap "))
-		if names["member "+name] {
-			return false
-		}
-		names["member "+name] = true
-		p.APs = append(p.APs, name)
+	case p.Group != "" && (strings.HasPrefix(text, "ap-model ") || strings.HasPrefix(text, "ap ")):
+		return b.groupEntry(names, depth, text)
 	case text == "radio" || text == "ap-model":
 		b.radio = nil
 		return false
+	case text == "radio enable", text == "radio disable", text == "undo radio enable", text == "undo radio disable":
+		// Inside a view this is a setting, never another view header.
+		if b.radio == nil || b.stateSet {
+			return false
+		}
+		b.stateSet = true
+		b.radio.Lines = append(b.radio.Lines, line)
 	case strings.HasPrefix(text, "radio "):
-		b.radio = nil
-		raw := strings.TrimPrefix(text, "radio ")
-		n, err := strconv.ParseUint(raw, 10, 31)
-		if err != nil || n == 0 || (p.Group != "" && b.model == "") {
-			return false
-		}
-		if b.radios == nil {
-			b.radios = map[radioKey]bool{}
-		}
-		key := radioKey{model: b.model, number: int(n)}
-		if b.radios[key] {
-			return false
-		}
-		b.radios[key] = true
-		b.bindings = make(map[string]bool)
-		b.radioDepth = depth
-		p.Radios = append(p.Radios, Radio{Number: int(n), Line: line, Model: b.model})
-		b.radio = &p.Radios[len(p.Radios)-1]
+		return b.openRadio(depth, strings.TrimPrefix(text, "radio "), line)
+	case depth <= b.radioDepth && (text == "service-template" || strings.HasPrefix(text, "service-template ")):
+		// A sibling cannot bind to the preceding view. Do not interpret
+		// deeper children of unrelated, unrecognized commands.
+		return false
 	case b.radio != nil:
 		b.radio.Lines = append(b.radio.Lines, line)
 		if text == "service-template" {
@@ -318,9 +316,70 @@ func (b *section) binding(w *WLAN, names map[string]bool, depth int, text string
 				return false
 			}
 			b.bindings[f[1]] = true
-			w.Bindings = append(w.Bindings, Binding{Name: f[1], VLAN: vlan, Line: line, AP: p.AP, Group: p.Group, Model: b.model, Radio: b.radio.Number, RadioLine: b.radio.Line})
+			w.Bindings = append(w.Bindings, Binding{Name: f[1], VLAN: vlan, Line: line, AP: p.AP, Group: p.Group, Model: b.model, Radio: b.radio.Number, Band: b.radio.Band, RadioLine: b.radio.Line})
 		}
 	}
+	return true
+}
+
+// Models and members are siblings of a band's radio view. A malformed
+// nested header cannot supply a group member or a scope for later bindings.
+func (b *section) groupEntry(names map[string]bool, depth int, text string) bool {
+	if b.radio != nil || b.model != "" {
+		b.radio, b.model = nil, ""
+		return false
+	}
+	if model, ok := strings.CutPrefix(text, "ap-model "); ok {
+		b.model, b.modelDepth = model, depth
+		b.profile.Models = append(b.profile.Models, model)
+		return true
+	}
+	name := strings.TrimPrefix(text, "ap ")
+	if names["member "+name] {
+		return false
+	}
+	names["member "+name] = true
+	b.profile.APs = append(b.profile.APs, name)
+	return true
+}
+
+// Band views are direct children of a group. Numbered views belong to
+// one AP or to a specific model in a group. Never infer an ID from a band.
+func (b *section) openRadio(depth int, raw string, line int) bool {
+	nested := b.radio != nil
+	b.radio = nil
+	if nested {
+		return false
+	}
+	key := radioKey{model: b.model}
+	switch raw {
+	case "2.4g", "5g", "6g":
+		if b.profile.Group == "" || b.model != "" {
+			return false
+		}
+		key.band = raw
+	default:
+		n, err := strconv.ParseUint(raw, 10, 31)
+		if err != nil || n == 0 || b.profile.Group != "" && b.model == "" {
+			return false
+		}
+		key.number = int(n)
+	}
+	if b.radios == nil {
+		b.radios = map[radioKey]bool{}
+	}
+	if b.radios[key] {
+		return false
+	}
+	b.radios[key] = true
+	b.bindings = make(map[string]bool)
+	b.radioDepth, b.stateSet = depth, false
+	views := &b.profile.Radios
+	if key.band != "" {
+		views = &b.profile.Bands
+	}
+	*views = append(*views, Radio{Number: key.number, Band: key.band, Line: line, Model: key.model})
+	b.radio = &(*views)[len(*views)-1]
 	return true
 }
 
