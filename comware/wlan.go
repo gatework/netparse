@@ -86,18 +86,18 @@ type Radio struct {
 // Template preserves source lines for downstream evidence attribution.
 // Secret-bearing statements are deliberately not part of the grammar.
 type Template struct {
-	Name, SSID                            string
-	VLAN                                  int
-	Enabled                               bool
-	AKM                                   string
-	CipherSuites, SecurityIEs             []string
-	ClientSecurity                        string
-	IgnoreAuthentication                  bool
-	Dot1XDomain, MACDomain                string
-	Portal                                bool
-	PortalDomain, PortalWebServer         string
-	BTM                                   bool
-	Line, EnabledLine, Dot1XLine, MACLine int
+	Name, SSID                                string
+	VLAN                                      int
+	Enabled                                   bool
+	AKM                                       string
+	CipherSuites, SecurityIEs                 []string
+	ClientSecurity                            string
+	IgnoreAuthentication, IgnoreAuthorization bool
+	Dot1XDomain, MACDomain                    string
+	Portal                                    bool
+	PortalDomain, PortalWebServer             string
+	BTM                                       bool
+	Line, EnabledLine, Dot1XLine, MACLine     int
 }
 
 var prompt = regexp.MustCompile(`^(?:<[^<>\[\]]+>|\[[^<>\[\]]+\])$`)
@@ -417,14 +417,8 @@ func (t *Template) read(l string, line int) bool {
 		t.CipherSuites = append(t.CipherSuites, strings.TrimPrefix(l, "cipher-suite "))
 	case strings.HasPrefix(l, "security-ie "):
 		t.SecurityIEs = append(t.SecurityIEs, strings.TrimPrefix(l, "security-ie "))
-	case strings.HasPrefix(l, "client-security authentication-mode "):
-		mode := strings.TrimPrefix(l, "client-security authentication-mode ")
-		if t.ClientSecurity != "" || (mode != "mac" && mode != "dot1x") {
-			return false
-		}
-		t.ClientSecurity = mode
-	case l == "client-security ignore-authentication":
-		t.IgnoreAuthentication = true
+	case l == "client-security" || strings.HasPrefix(l, "client-security "):
+		return t.clientSecurity(l)
 	case strings.HasPrefix(l, "dot1x domain "):
 		if t.Dot1XLine != 0 || len(strings.Fields(l)) != 3 {
 			return false
@@ -445,8 +439,6 @@ func (t *Template) read(l string, line int) bool {
 		t.BTM = true
 	case l == "undo bss transition-management enable":
 		t.BTM = false
-	case l == "client-security" || strings.HasPrefix(l, "client-security "):
-		return false
 	case l == "vlan", l == "ssid", l == "dot1x domain", l == "mac-authentication domain",
 		l == "akm mode", l == "cipher-suite", l == "security-ie":
 		return false
@@ -472,6 +464,31 @@ func (t *Template) portalDirective(l string) bool {
 		}
 		t.PortalWebServer = strings.TrimPrefix(l, "portal apply web-server ")
 	case l == "portal domain", l == "portal apply web-server":
+		return false
+	}
+	return true
+}
+
+// Exception flags are independent. Neither one selects an authenticator.
+func (t *Template) clientSecurity(l string) bool {
+	switch {
+	case strings.HasPrefix(l, "client-security authentication-mode "):
+		mode := strings.TrimPrefix(l, "client-security authentication-mode ")
+		if t.ClientSecurity != "" || (mode != "mac" && mode != "dot1x") {
+			return false
+		}
+		t.ClientSecurity = mode
+	case l == "client-security ignore-authentication":
+		if t.IgnoreAuthentication {
+			return false
+		}
+		t.IgnoreAuthentication = true
+	case l == "client-security ignore-authorization":
+		if t.IgnoreAuthorization {
+			return false
+		}
+		t.IgnoreAuthorization = true
+	default:
 		return false
 	}
 	return true

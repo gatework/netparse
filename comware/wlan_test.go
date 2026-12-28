@@ -262,3 +262,43 @@ func TestAuthenticationTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestClientSecurityExceptions(t *testing.T) {
+	t.Parallel()
+	const authn = "client-security ignore-authentication"
+	const authz = "client-security ignore-authorization"
+	for _, tc := range []struct {
+		name, directive                      string
+		valid, authentication, authorization bool
+	}{
+		{name: "authorization only", directive: authz, valid: true, authorization: true},
+		{name: "authentication only", directive: authn, valid: true, authentication: true},
+		{name: "independent", directive: authz + "\n " + authn, valid: true, authentication: true, authorization: true},
+		{name: "extra argument", directive: authz + " invalid"},
+		{name: "duplicate", directive: authz + "\n " + authz},
+		{name: "unknown", directive: "client-security ignore-access"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			text := strings.Replace(config, "mac-authentication domain guests", tc.directive, 1)
+			c, err := parse.New(t.Context(), text, parse.Limits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := decodeWLAN(t, c)
+			if w.Complete != tc.valid || len(w.Templates) != 1 {
+				t.Fatal("unexpected WLAN coverage")
+			}
+			if !tc.valid {
+				if w.IssueLine == 0 {
+					t.Fatal("missing error position")
+				}
+				return
+			}
+			v := w.Templates[0]
+			if v.IgnoreAuthorization != tc.authorization || v.IgnoreAuthentication != tc.authentication {
+				t.Error("client authorization and authentication exceptions were conflated")
+			}
+		})
+	}
+}
