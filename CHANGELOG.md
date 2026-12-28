@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-27
+
+- Pin netops v2.9.0 and adopt the v1.4.0 module isolation checks. The observation formats remain unchanged.
+
 ## [0.5.0] - 2026-12-27
 
 - Preserve numbered and band-wide Comware WLAN radio views and their template bindings across nested radio state directives.
