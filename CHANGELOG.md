@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-28
+
+- Parse Comware WLAN `client-security ignore-authorization` as `Template.IgnoreAuthorization`. The authorization and authentication exceptions are independent. Neither flag selects an authenticator.
+- Mark duplicate, malformed or unknown client security directives as partial and retain the first issue line. Use named fields when constructing `comware.Template` in Go.
+
 ## [0.5.1] - 2026-12-27
 
 - Pin netops v2.9.0 and adopt the v1.4.0 module isolation checks. The observation formats remain unchanged.
